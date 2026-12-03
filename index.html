@@ -96,6 +96,7 @@
       color: var(--text-primary);
       font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Malgun Gothic", sans-serif;
       -webkit-font-smoothing: antialiased;
+      touch-action: pan-x pan-y;
     }
 
     .app-shell {
@@ -103,6 +104,7 @@
       flex-direction: column;
       width: 100%;
       height: 100%;
+      touch-action: pan-x pan-y;
     }
 
     .hidden {
@@ -121,6 +123,7 @@
       padding-left: max(12px, env(safe-area-inset-left));
       padding-right: max(12px, env(safe-area-inset-right));
       z-index: 20;
+      touch-action: pan-x pan-y;
     }
 
     .toolbar-inner {
@@ -174,10 +177,62 @@
       cursor: not-allowed;
     }
 
-    .zoom-reset-btn {
+    /* 가운데 상호작용 배율 입력 인디케이터 */
+    .zoom-input-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 30px;
       min-width: 72px;
+      padding: 0 10px;
+      background-color: var(--bg-control);
+      color: var(--text-primary);
+      border-radius: 9px;
+      border: 1.5px solid transparent;
       font-size: 13px;
+      font-weight: 600;
       font-variant-numeric: tabular-nums;
+      cursor: text;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .zoom-input-wrap:focus-within {
+      border-color: var(--accent);
+      background-color: var(--bg-card);
+    }
+
+    .zoom-input {
+      width: 3ch;
+      min-width: 26px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      outline: none;
+      padding: 0;
+    }
+
+    .zoom-unit {
+      color: var(--text-secondary);
+      margin-left: 1px;
+      user-select: none;
+    }
+
+    /* 우측 리셋 버튼 */
+    .zoom-reset-btn {
+      padding: 0 12px;
+      font-size: 13px;
+      color: var(--accent);
+      background-color: var(--accent-soft);
+    }
+
+    .zoom-reset-btn:hover:not(:disabled) {
+      background-color: var(--accent-soft);
+      opacity: 0.85;
     }
 
     .file-info {
@@ -382,7 +437,7 @@
       color: var(--success);
     }
 
-    /* 홈 화면 추가 안내 팁 (standalone 모드에서는 자동 숨김) */
+    /* 홈 화면 추가 팁 (standalone 모드에서는 자동 숨김) */
     .pwa-tip {
       margin-top: 16px;
       width: 100%;
@@ -499,11 +554,24 @@
         </div>
       </div>
 
-      <!-- 줌 컨트롤 바 -->
+      <!-- 줌 컨트롤 바: [-] [직접 입력(%)] [+] [리셋] -->
       <div class="zoom-bar" aria-label="화면 배율 조절">
         <button id="zoomOutBtn" type="button" class="zoom-btn" aria-label="축소">−</button>
-        <button id="zoomResetBtn" type="button" class="zoom-btn zoom-reset-btn" title="100%로 리셋" aria-label="100%로 리셋">100%</button>
+        <label class="zoom-input-wrap" title="배율 직접 입력 (40~250)">
+          <input
+            id="zoomInput"
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="3"
+            value="100"
+            class="zoom-input"
+            aria-label="배율 정수 입력"
+          />
+          <span class="zoom-unit">%</span>
+        </label>
         <button id="zoomInBtn" type="button" class="zoom-btn" aria-label="확대">+</button>
+        <button id="zoomResetBtn" type="button" class="zoom-btn zoom-reset-btn" title="100%로 리셋" aria-label="100%로 리셋">리셋</button>
       </div>
     </header>
 
@@ -582,6 +650,7 @@
       const toast = document.getElementById('toast');
       const zoomOutBtn = document.getElementById('zoomOutBtn');
       const zoomInBtn = document.getElementById('zoomInBtn');
+      const zoomInput = document.getElementById('zoomInput');
       const zoomResetBtn = document.getElementById('zoomResetBtn');
 
       // 줌 설정 상수
@@ -589,16 +658,17 @@
       const MAX_ZOOM = 250;
       const ZOOM_STEP = 10;
 
-      // 상태 관리 (원본 바이너리 ArrayBuffer, Blob URL, 배율)
+      // 상태 관리 (원본 바이너리 ArrayBuffer, Blob URL, 배율, 핀치 상태)
       let currentBuffer = null;
       let currentFileName = '';
       let currentBlobUrl = null;
       let currentZoom = 100;
       let toastTimer = null;
+      let pinchStartDistance = null;
+      let pinchStartZoom = 100;
 
       /**
        * iOS 홈 화면용 180x180 PNG apple-touch-icon 동적 생성
-       * (iOS는 SVG apple-touch-icon을 지원하지 않으므로 Canvas로 PNG 생성)
        */
       function generateAppleTouchIcon() {
         try {
@@ -676,12 +746,18 @@
         }, 2600);
       }
 
+      function clampZoom(value) {
+        return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value)));
+      }
+
       /**
-       * 현재 배율을 뷰어에 적용
+       * 현재 배율을 뷰어 스테이지와 인디케이터에 적용
        */
       function applyZoom() {
         const scale = currentZoom / 100;
-        zoomResetBtn.textContent = `${currentZoom}%`;
+        if (document.activeElement !== zoomInput) {
+          zoomInput.value = String(currentZoom);
+        }
         zoomOutBtn.disabled = currentZoom <= MIN_ZOOM;
         zoomInBtn.disabled = currentZoom >= MAX_ZOOM;
 
@@ -699,6 +775,172 @@
           viewerStage.style.transform = `scale(${scale})`;
           viewerStage.style.width = '100%';
           viewerStage.style.height = '100%';
+        }
+      }
+
+      /**
+       * 포커스 좌표 기준으로 배율 변경 및 스크롤 위치 보정
+       */
+      function setZoom(nextZoom, focalPoint) {
+        const clamped = clampZoom(nextZoom);
+        if (clamped === currentZoom) {
+          zoomInput.value = String(currentZoom);
+          return;
+        }
+
+        const oldScale = currentZoom / 100;
+        const newScale = clamped / 100;
+        const oldScrollLeft = viewerContainer.scrollLeft;
+        const oldScrollTop = viewerContainer.scrollTop;
+
+        currentZoom = clamped;
+        applyZoom();
+
+        if (focalPoint) {
+          const ratio = newScale / oldScale;
+          viewerContainer.scrollLeft = Math.max(0, (oldScrollLeft + focalPoint.vx) * ratio - focalPoint.vx);
+          viewerContainer.scrollTop = Math.max(0, (oldScrollTop + focalPoint.vy) * ratio - focalPoint.vy);
+        }
+      }
+
+      /**
+       * 직접 입력된 정수 배율 확정 및 반영
+       */
+      function commitZoomInput() {
+        const raw = zoomInput.value.trim();
+        if (!raw) {
+          zoomInput.value = String(currentZoom);
+          return;
+        }
+
+        const parsed = parseInt(raw, 10);
+        if (Number.isNaN(parsed)) {
+          zoomInput.value = String(currentZoom);
+          return;
+        }
+
+        const clamped = clampZoom(parsed);
+        if (clamped !== parsed) {
+          showToast(`배율은 ${MIN_ZOOM}%~${MAX_ZOOM}% 범위로 적용됩니다.`);
+        }
+
+        setZoom(clamped);
+        zoomInput.value = String(currentZoom);
+      }
+
+      /**
+       * 이벤트 좌표를 viewerContainer 뷰포트 기준 좌표로 변환
+       */
+      function getFocalPoint(clientX, clientY, isFromIframe) {
+        if (isFromIframe) {
+          const scale = currentZoom / 100;
+          return {
+            vx: clientX * scale - viewerContainer.scrollLeft,
+            vy: clientY * scale - viewerContainer.scrollTop,
+          };
+        }
+        const rect = viewerContainer.getBoundingClientRect();
+        return {
+          vx: clientX - rect.left,
+          vy: clientY - rect.top,
+        };
+      }
+
+      function getTouchDistance(t1, t2) {
+        return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      }
+
+      /**
+       * Ctrl(Cmd) + 마우스 휠 / 트랙패드 핀치 확대·축소 핸들러
+       */
+      function handleWheelZoom(e, isFromIframe) {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        let deltaPercent;
+        if (Math.abs(e.deltaY) >= 40) {
+          // 일반 마우스 휠 노치 (1칸당 10% 증감)
+          deltaPercent = e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+        } else {
+          // 트랙패드 핀치 및 미세 휠 (비례 증감)
+          deltaPercent = -e.deltaY * 0.5;
+          if (Math.abs(deltaPercent) < 1 && e.deltaY !== 0) {
+            deltaPercent = e.deltaY < 0 ? 1 : -1;
+          }
+        }
+
+        const targetZoom = Math.round(clampZoom(currentZoom + deltaPercent));
+        setZoom(targetZoom, getFocalPoint(e.clientX, e.clientY, isFromIframe));
+      }
+
+      /**
+       * 두 손가락 핀치 제스처 핸들러
+       */
+      function handleTouchStart(e) {
+        if (e.touches && e.touches.length === 2) {
+          pinchStartDistance = getTouchDistance(e.touches[0], e.touches[1]);
+          pinchStartZoom = currentZoom;
+        }
+      }
+
+      function handleTouchMove(e, isFromIframe) {
+        if (e.touches && e.touches.length === 2) {
+          e.preventDefault();
+          e.stopPropagation();
+
+          const dist = getTouchDistance(e.touches[0], e.touches[1]);
+          if (!pinchStartDistance || pinchStartDistance <= 0) {
+            pinchStartDistance = dist;
+            pinchStartZoom = currentZoom;
+            return;
+          }
+
+          const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+          const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+          const ratio = dist / pinchStartDistance;
+          const targetZoom = Math.round(clampZoom(pinchStartZoom * ratio));
+
+          setZoom(targetZoom, getFocalPoint(midX, midY, isFromIframe));
+        }
+      }
+
+      function handleTouchEnd(e) {
+        if (!e.touches || e.touches.length < 2) {
+          pinchStartDistance = null;
+        }
+      }
+
+      function handleSafariGesture(e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+
+      /**
+       * iframe 내부 문서 로드 시 핀치 제스처 및 Ctrl+휠 이벤트 연결
+       */
+      function attachIframeZoomHandlers() {
+        try {
+          const iframeDoc = htmlFrame.contentDocument;
+          if (!iframeDoc) return;
+
+          const metaViewport = iframeDoc.querySelector('meta[name="viewport"]');
+          if (!metaViewport && iframeDoc.head) {
+            const meta = iframeDoc.createElement('meta');
+            meta.name = 'viewport';
+            meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+            iframeDoc.head.appendChild(meta);
+          }
+
+          iframeDoc.addEventListener('wheel', (e) => handleWheelZoom(e, true), { passive: false });
+          iframeDoc.addEventListener('touchstart', handleTouchStart, { passive: true });
+          iframeDoc.addEventListener('touchmove', (e) => handleTouchMove(e, true), { passive: false });
+          iframeDoc.addEventListener('touchend', handleTouchEnd, { passive: true });
+          iframeDoc.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+          iframeDoc.addEventListener('gesturestart', handleSafariGesture, { passive: false });
+          iframeDoc.addEventListener('gesturechange', handleSafariGesture, { passive: false });
+        } catch (err) {
+          console.error('iframe 줌 핸들러 연결 중 오류:', err);
         }
       }
 
@@ -766,6 +1008,8 @@
           currentBuffer = await file.arrayBuffer();
           currentFileName = file.name;
           currentZoom = 100;
+          viewerContainer.scrollLeft = 0;
+          viewerContainer.scrollTop = 0;
           applyZoom();
           renderFromBuffer(encodingSelect.value);
         } catch (err) {
@@ -785,6 +1029,9 @@
         fileInput.value = '';
         encodingSelect.value = 'UTF-8';
         currentZoom = 100;
+        pinchStartDistance = null;
+        viewerContainer.scrollLeft = 0;
+        viewerContainer.scrollTop = 0;
         applyZoom();
 
         toolbar.classList.add('hidden');
@@ -792,27 +1039,89 @@
         landingView.classList.remove('hidden');
       }
 
+      // iframe 로드 시 내부 제스처/휠 이벤트 바인딩
+      htmlFrame.addEventListener('load', attachIframeZoomHandlers);
+
+      // viewerContainer 빈 영역에서의 제스처/휠도 동일하게 iframe 배율로 처리
+      viewerContainer.addEventListener('wheel', (e) => handleWheelZoom(e, false), { passive: false });
+      viewerContainer.addEventListener('touchstart', handleTouchStart, { passive: true });
+      viewerContainer.addEventListener('touchmove', (e) => handleTouchMove(e, false), { passive: false });
+      viewerContainer.addEventListener('touchend', handleTouchEnd, { passive: true });
+      viewerContainer.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+      viewerContainer.addEventListener('gesturestart', handleSafariGesture, { passive: false });
+      viewerContainer.addEventListener('gesturechange', handleSafariGesture, { passive: false });
+
+      // 바깥쪽 앱 셸(툴바 등)의 전체 화면 줌 방지
+      document.addEventListener(
+        'wheel',
+        (e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+          }
+        },
+        { passive: false }
+      );
+      document.addEventListener(
+        'touchmove',
+        (e) => {
+          if (e.touches && e.touches.length >= 2) {
+            e.preventDefault();
+          }
+        },
+        { passive: false }
+      );
+      document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+      document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
+
       // 이벤트 리스너 등록
       selectFileBtn.addEventListener('click', () => fileInput.click());
       closeBtn.addEventListener('click', closeViewer);
 
       zoomOutBtn.addEventListener('click', () => {
         if (currentZoom > MIN_ZOOM) {
-          currentZoom -= ZOOM_STEP;
-          applyZoom();
+          const next = currentZoom % ZOOM_STEP === 0
+            ? currentZoom - ZOOM_STEP
+            : Math.floor(currentZoom / ZOOM_STEP) * ZOOM_STEP;
+          setZoom(next);
         }
       });
 
       zoomInBtn.addEventListener('click', () => {
         if (currentZoom < MAX_ZOOM) {
-          currentZoom += ZOOM_STEP;
-          applyZoom();
+          const next = currentZoom % ZOOM_STEP === 0
+            ? currentZoom + ZOOM_STEP
+            : Math.ceil(currentZoom / ZOOM_STEP) * ZOOM_STEP;
+          setZoom(next);
         }
       });
 
+      // 가운데 인디케이터 직접 입력 (정수만 허용)
+      zoomInput.addEventListener('focus', () => {
+        zoomInput.select();
+      });
+
+      zoomInput.addEventListener('input', () => {
+        zoomInput.value = zoomInput.value.replace(/[^0-9]/g, '');
+      });
+
+      zoomInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          zoomInput.blur();
+        } else if (e.key === 'Escape') {
+          zoomInput.value = String(currentZoom);
+          zoomInput.blur();
+        }
+      });
+
+      zoomInput.addEventListener('blur', commitZoomInput);
+
+      // 리셋 버튼 (확대 버튼 우측)
       zoomResetBtn.addEventListener('click', () => {
-        if (currentZoom !== 100) {
+        if (currentZoom !== 100 || viewerContainer.scrollLeft !== 0 || viewerContainer.scrollTop !== 0) {
           currentZoom = 100;
+          viewerContainer.scrollLeft = 0;
+          viewerContainer.scrollTop = 0;
           applyZoom();
           showToast('배율을 100%로 초기화했습니다.');
         }
