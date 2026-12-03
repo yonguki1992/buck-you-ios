@@ -131,6 +131,55 @@
       gap: 10px;
     }
 
+    /* 줌 컨트롤 바 */
+    .zoom-bar {
+      height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-top: 1px solid var(--border-color);
+    }
+
+    .zoom-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 30px;
+      min-width: 36px;
+      padding: 0 10px;
+      background-color: var(--bg-control);
+      color: var(--text-primary);
+      border: none;
+      border-radius: 9px;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background-color 0.15s ease, opacity 0.15s ease, transform 0.1s ease;
+    }
+
+    .zoom-btn:hover:not(:disabled) {
+      background-color: var(--bg-control-hover);
+    }
+
+    .zoom-btn:active:not(:disabled) {
+      opacity: 0.75;
+      transform: scale(0.96);
+    }
+
+    .zoom-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .zoom-reset-btn {
+      min-width: 72px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
     .file-info {
       display: flex;
       align-items: center;
@@ -362,6 +411,14 @@
       background-color: #ffffff;
       padding-bottom: env(safe-area-inset-bottom);
       position: relative;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .viewer-stage {
+      width: 100%;
+      height: 100%;
+      transform-origin: 0 0;
     }
 
     .viewer iframe {
@@ -441,6 +498,13 @@
           </button>
         </div>
       </div>
+
+      <!-- 줌 컨트롤 바 -->
+      <div class="zoom-bar" aria-label="화면 배율 조절">
+        <button id="zoomOutBtn" type="button" class="zoom-btn" aria-label="축소">−</button>
+        <button id="zoomResetBtn" type="button" class="zoom-btn zoom-reset-btn" title="100%로 리셋" aria-label="100%로 리셋">100%</button>
+        <button id="zoomInBtn" type="button" class="zoom-btn" aria-label="확대">+</button>
+      </div>
     </header>
 
     <!-- 초기 화면 -->
@@ -489,7 +553,9 @@
 
     <!-- HTML 렌더링 영역 (보안메일 인라인 JS 정상 작동을 위해 sandbox 미적용) -->
     <section id="viewerContainer" class="viewer hidden">
-      <iframe id="htmlFrame" title="로컬 HTML 문서"></iframe>
+      <div id="viewerStage" class="viewer-stage">
+        <iframe id="htmlFrame" title="로컬 HTML 문서"></iframe>
+      </div>
     </section>
   </div>
 
@@ -509,15 +575,25 @@
       const toolbar = document.getElementById('toolbar');
       const landingView = document.getElementById('landingView');
       const viewerContainer = document.getElementById('viewerContainer');
+      const viewerStage = document.getElementById('viewerStage');
       const htmlFrame = document.getElementById('htmlFrame');
       const dropZone = document.getElementById('dropZone');
       const pwaTip = document.getElementById('pwaTip');
       const toast = document.getElementById('toast');
+      const zoomOutBtn = document.getElementById('zoomOutBtn');
+      const zoomInBtn = document.getElementById('zoomInBtn');
+      const zoomResetBtn = document.getElementById('zoomResetBtn');
 
-      // 상태 관리 (원본 바이너리 ArrayBuffer 및 Blob URL)
+      // 줌 설정 상수
+      const MIN_ZOOM = 40;
+      const MAX_ZOOM = 250;
+      const ZOOM_STEP = 10;
+
+      // 상태 관리 (원본 바이너리 ArrayBuffer, Blob URL, 배율)
       let currentBuffer = null;
       let currentFileName = '';
       let currentBlobUrl = null;
+      let currentZoom = 100;
       let toastTimer = null;
 
       /**
@@ -533,40 +609,34 @@
           const ctx = canvas.getContext('2d');
           if (!ctx) return;
 
-          // 배경 그라데이션 (iOS가 모서리를 자동으로 둥글게 마스킹하므로 전체 채움)
           const grad = ctx.createLinearGradient(0, 0, size, size);
           grad.addColorStop(0, '#4f46e5');
           grad.addColorStop(1, '#2563eb');
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, size, size);
 
-          // 문서 카드 실루엣
           ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
           ctx.beginPath();
           ctx.roundRect(36, 28, 108, 124, 20);
           ctx.fill();
 
-          // 코드 기호 (</>)
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 10;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
 
-          // 왼쪽 꺾쇠 (<)
           ctx.beginPath();
           ctx.moveTo(74, 68);
           ctx.lineTo(52, 90);
           ctx.lineTo(74, 112);
           ctx.stroke();
 
-          // 오른쪽 꺾쇠 (>)
           ctx.beginPath();
           ctx.moveTo(106, 68);
           ctx.lineTo(128, 90);
           ctx.lineTo(106, 112);
           ctx.stroke();
 
-          // 슬래시 (/)
           ctx.beginPath();
           ctx.moveTo(96, 60);
           ctx.lineTo(84, 120);
@@ -596,7 +666,6 @@
 
       /**
        * 하단 토스트 메시지 표시
-       * @param {string} message 표시할 문구
        */
       function showToast(message) {
         toast.textContent = message;
@@ -605,6 +674,32 @@
         toastTimer = setTimeout(() => {
           toast.classList.remove('show');
         }, 2600);
+      }
+
+      /**
+       * 현재 배율을 뷰어에 적용
+       */
+      function applyZoom() {
+        const scale = currentZoom / 100;
+        zoomResetBtn.textContent = `${currentZoom}%`;
+        zoomOutBtn.disabled = currentZoom <= MIN_ZOOM;
+        zoomInBtn.disabled = currentZoom >= MAX_ZOOM;
+
+        if (currentZoom === 100) {
+          viewerStage.style.transform = '';
+          viewerStage.style.width = '100%';
+          viewerStage.style.height = '100%';
+        } else if (currentZoom < 100) {
+          // 축소 시 넓은 표가 화면에 더 많이 들어오도록 영역 역보정
+          viewerStage.style.transform = `scale(${scale})`;
+          viewerStage.style.width = `${100 / scale}%`;
+          viewerStage.style.height = `${100 / scale}%`;
+        } else {
+          // 확대 시 스크롤하며 볼 수 있도록 기본 크기 기준으로 확대
+          viewerStage.style.transform = `scale(${scale})`;
+          viewerStage.style.width = '100%';
+          viewerStage.style.height = '100%';
+        }
       }
 
       /**
@@ -619,7 +714,6 @@
 
       /**
        * 메모리에 보관된 ArrayBuffer를 지정된 인코딩으로 디코딩하여 iframe에 렌더링
-       * @param {string} encoding 'UTF-8' | 'EUC-KR'
        */
       function renderFromBuffer(encoding) {
         if (!currentBuffer) return;
@@ -629,8 +723,6 @@
           const decoder = new TextDecoder(decoderLabel);
           let htmlContent = decoder.decode(currentBuffer);
 
-          // EUC-KR로 디코딩된 문자열을 UTF-8 Blob으로 렌더링할 때
-          // 문서 내 기존 charset 메타 태그와 충돌하지 않도록 보정
           if (encoding === 'EUC-KR') {
             htmlContent = htmlContent.replace(
               /charset\s*=\s*["']?(euc-kr|ks_c_5601-1987|cp949)["']?/gi,
@@ -658,7 +750,6 @@
 
       /**
        * 선택된 파일을 ArrayBuffer로 읽어 뷰어 실행
-       * @param {File} file 사용자가 선택한 HTML 파일
        */
       async function loadHtmlFile(file) {
         if (!file) return;
@@ -674,6 +765,8 @@
         try {
           currentBuffer = await file.arrayBuffer();
           currentFileName = file.name;
+          currentZoom = 100;
+          applyZoom();
           renderFromBuffer(encodingSelect.value);
         } catch (err) {
           console.error('파일 읽기 오류:', err);
@@ -691,6 +784,8 @@
         currentFileName = '';
         fileInput.value = '';
         encodingSelect.value = 'UTF-8';
+        currentZoom = 100;
+        applyZoom();
 
         toolbar.classList.add('hidden');
         viewerContainer.classList.add('hidden');
@@ -701,12 +796,33 @@
       selectFileBtn.addEventListener('click', () => fileInput.click());
       closeBtn.addEventListener('click', closeViewer);
 
+      zoomOutBtn.addEventListener('click', () => {
+        if (currentZoom > MIN_ZOOM) {
+          currentZoom -= ZOOM_STEP;
+          applyZoom();
+        }
+      });
+
+      zoomInBtn.addEventListener('click', () => {
+        if (currentZoom < MAX_ZOOM) {
+          currentZoom += ZOOM_STEP;
+          applyZoom();
+        }
+      });
+
+      zoomResetBtn.addEventListener('click', () => {
+        if (currentZoom !== 100) {
+          currentZoom = 100;
+          applyZoom();
+          showToast('배율을 100%로 초기화했습니다.');
+        }
+      });
+
       fileInput.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (file) {
           loadHtmlFile(file);
         }
-        // 같은 파일을 다시 열 수 있도록 입력값 초기화
         fileInput.value = '';
       });
 
@@ -747,6 +863,7 @@
       // 초기화 실행
       generateAppleTouchIcon();
       checkStandaloneMode();
+      applyZoom();
     })();
   </script>
 </body>
